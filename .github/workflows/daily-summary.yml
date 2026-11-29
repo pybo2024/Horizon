@@ -13,6 +13,7 @@ concurrency:
 jobs:
   daily-summary:
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       contents: write  # Needed to publish to gh-pages if enabled
 
