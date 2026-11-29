@@ -1,17 +1,17 @@
 {
   "ai": {
-    "provider": "anthropic",
-    "model": "claude-sonnet-5-5",
-    "api_key_env": "ANTHROPIC_API_KEY",
+    "provider": "gemini",
+    "model": "gemini-3.6-flash",
+    "api_key_env": "GOOGLE_API_KEY",
     "temperature": 0.3,
     "max_tokens": 8192,
-    "throttle_sec": 0,
+    "throttle_sec": 1,
     "languages": [
       "zh",
       "en"
     ],
-    "analysis_concurrency": 3,
-    "enrichment_concurrency": 3
+    "analysis_concurrency": 2,
+    "enrichment_concurrency": 2
   },
   "processing": {
     "profiles_dir": "profiles",
