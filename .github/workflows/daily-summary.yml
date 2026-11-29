@@ -1,0 +1,78 @@
+name: Daily Horizon Summary
+
+on:
+  schedule:
+    # GitHub scheduled workflows use UTC. 00:00 UTC is 08:00 Asia/Shanghai.
+    - cron: '0 0 * * *'
+  workflow_dispatch:      # Allow manual trigger
+
+concurrency:
+  group: daily-horizon-summary
+  cancel-in-progress: false
+
+jobs:
+  daily-summary:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # Needed to publish to gh-pages if enabled
+
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v6
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v6
+        with:
+          version: "0.11.26"
+
+      - name: Install dependencies
+        run: uv sync
+
+      - name: Prepare GitHub Actions config and Gmail subscriber
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+        run: |
+          cp data/config.github.json data/config.json
+          python3 -c '
+          import json, os, pathlib, sys
+          addr = os.environ.get("GMAIL_ADDRESS", "").strip()
+          if not addr:
+              print("Error: GMAIL_ADDRESS secret is not set.", file=sys.stderr)
+              sys.exit(1)
+          pathlib.Path("data/subscribers.json").write_text(
+              json.dumps([addr], ensure_ascii=False, indent=2) + "\n",
+              encoding="utf-8",
+          )
+          '
+
+      - name: Run Horizon
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+        run: uv run horizon --hours 24
+
+      - name: File daily reports into Gmail folder "AI新闻日报"
+        env:
+          GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
+          EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
+        run: python3 scripts/file_to_gmail_folder.py --folder "AI新闻日报"
+
+      - name: Set current date as environment variable
+        run: echo "DATE=$(date +'%Y-%m-%d')" >> $GITHUB_ENV
+
+      - name: Deploy to GitHub Pages
+        continue-on-error: true
+        uses: peaceiris/actions-gh-pages@v4
+        with:
+          github_token: ${{ secrets.GITHUB_TOKEN }}
+          publish_dir: ./docs
+          keep_files: true
+          commit_message: "📝 Daily Summary: ${{ env.DATE }}"
+          publish_branch: gh-pages
+          enable_jekyll: true
