@@ -61,7 +61,7 @@ jobs:
           uv run horizon --hours 24 2>&1 | tee /tmp/horizon.log
           rc=${PIPESTATUS[0]}
           if [ "$rc" -ne 0 ]; then
-            tail -n 20 /tmp/horizon.log | while IFS= read -r line; do
+            grep -E "ERROR|Error|Exception|RuntimeError|400|403|404|429" /tmp/horizon.log | tail -n 10 | while IFS= read -r line; do
               echo "::error::$line"
             done
           fi
