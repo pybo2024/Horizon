@@ -55,7 +55,16 @@ jobs:
           GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}
           GMAIL_ADDRESS: ${{ secrets.GMAIL_ADDRESS }}
           EMAIL_PASSWORD: ${{ secrets.EMAIL_PASSWORD }}
-        run: uv run horizon --hours 24
+        run: |
+          set +e
+          uv run horizon --hours 24 2>&1 | tee /tmp/horizon.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            tail -n 20 /tmp/horizon.log | while IFS= read -r line; do
+              echo "::error::$line"
+            done
+          fi
+          exit "$rc"
 
       - name: File daily reports into Gmail folder "AI新闻日报"
         env:
