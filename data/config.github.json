@@ -18,7 +18,7 @@
     "default_profile": "tech-news",
     "profile_settings": {
       "tech-news": {
-        "threshold": 5.5,
+        "threshold": 4.0,
         "topic_dedup": true
       },
       "tech-blog": {
@@ -105,6 +105,20 @@
         "url": "https://aihot.news/feed/daily.xml",
         "enabled": true,
         "category": "ai-news",
+        "profile": "tech-news"
+      },
+      {
+        "name": "TechCrunch AI",
+        "url": "https://techcrunch.com/category/artificial-intelligence/feed/",
+        "enabled": true,
+        "category": "ai-news",
+        "profile": "tech-news"
+      },
+      {
+        "name": "Hugging Face Blog",
+        "url": "https://huggingface.co/blog/feed.xml",
+        "enabled": true,
+        "category": "ai-research",
         "profile": "tech-news"
       },
       {
