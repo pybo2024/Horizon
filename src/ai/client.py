@@ -1,7 +1,9 @@
 """AI client abstraction supporting multiple providers."""
 
+import asyncio
 import os
 import re
+import time
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Optional
 import httpx
@@ -542,6 +544,19 @@ class GeminiClient(AIClient):
         self.model = config.model
         self.temperature = config.temperature
         self.max_tokens = config.max_tokens
+        self._min_interval = max(float(config.throttle_sec or 0), 0.0)
+        self._rate_lock = asyncio.Lock()
+        self._last_request_ts = 0.0
+
+    async def _wait_for_rate_slot(self) -> None:
+        if self._min_interval <= 0:
+            return
+        async with self._rate_lock:
+            now = time.monotonic()
+            wait = self._min_interval - (now - self._last_request_ts)
+            if wait > 0:
+                await asyncio.sleep(wait)
+            self._last_request_ts = time.monotonic()
 
     async def complete(
         self,
@@ -564,23 +579,43 @@ class GeminiClient(AIClient):
         temperature = self.temperature if temperature is None else temperature
         max_tokens = self.max_tokens if max_tokens is None else max_tokens
 
-        response = await self.client.aio.models.generate_content(
-            model=self.model,
-            contents=user,
-            config=types.GenerateContentConfig(
-                system_instruction=system,
-                temperature=temperature,
-                max_output_tokens=max_tokens,
-                response_mime_type="application/json"
-            )
-        )
-        usage = getattr(response, "usage_metadata", None)
-        if usage is not None:
-            total = getattr(usage, "total_token_count", 0) or 0
-            prompt = getattr(usage, "prompt_token_count", 0) or 0
-            completion = max(0, total - prompt)
-            record_usage("gemini", input_tokens=prompt, output_tokens=completion)
-        return response.text
+        last_exc: Optional[Exception] = None
+        for attempt in range(5):
+            await self._wait_for_rate_slot()
+            try:
+                response = await self.client.aio.models.generate_content(
+                    model=self.model,
+                    contents=user,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system,
+                        temperature=temperature,
+                        max_output_tokens=max_tokens,
+                        response_mime_type="application/json"
+                    )
+                )
+                usage = getattr(response, "usage_metadata", None)
+                if usage is not None:
+                    total = getattr(usage, "total_token_count", 0) or 0
+                    prompt = getattr(usage, "prompt_token_count", 0) or 0
+                    completion = max(0, total - prompt)
+                    record_usage("gemini", input_tokens=prompt, output_tokens=completion)
+                return response.text
+            except Exception as exc:
+                last_exc = exc
+                msg = str(exc)
+                is_rate_limit = "429" in msg or "RESOURCE_EXHAUSTED" in msg
+                if not is_rate_limit or attempt == 4:
+                    raise
+                backoff = 15 + attempt * 10
+                logger.warning(
+                    "Gemini rate limited (429), retrying in %ss (attempt %d/5)...",
+                    backoff,
+                    attempt + 1,
+                )
+                await asyncio.sleep(backoff)
+
+        assert last_exc is not None
+        raise last_exc
 
 
 def _uses_anthropic_compatible_api(config: AIConfig) -> bool:
