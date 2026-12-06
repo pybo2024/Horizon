@@ -22,11 +22,14 @@ _MAX_WAIT = 180
 
 
 class TwitterScraper(BaseScraper):
-    """Fetch tweets via the Apify altimis/scweet actor."""
+    """Fetch tweets via Apify Twitter actors (altimis/scweet or kaitoeasyapi)."""
 
     def __init__(self, config: TwitterConfig, http_client: httpx.AsyncClient):
         super().__init__(config, http_client)
         self.config = config
+
+    def _is_kaitoeasyapi(self) -> bool:
+        return "kaitoeasyapi" in (self.config.actor_id or "").lower()
 
     async def fetch(self, since: datetime) -> FetchResult:
         result = FetchResult()
@@ -44,33 +47,52 @@ class TwitterScraper(BaseScraper):
             result.fail("credentials", ValueError(f"Missing environment variable: {self.config.apify_token_env}"))
             return result
 
-        max_items = max(100, self.config.fetch_limit)
+        if self._is_kaitoeasyapi():
+            since_date = since.astimezone(timezone.utc).strftime("%Y-%m-%d")
+            max_items = max(20, self.config.fetch_limit)
+            search_terms = [f"from:{u} since:{since_date} -filter:replies" for u in users]
+            search_terms.extend(f"{k} since:{since_date}" for k in keywords)
+            logger.info(f"Fetching Twitter (Apify kaitoeasyapi) for terms: {search_terms}")
+            await result.collect(
+                "kaitoeasyapi",
+                self._collect_from_payload(
+                    token,
+                    {
+                        "searchTerms": search_terms,
+                        "maxItems": max_items,
+                        "queryType": "Latest",
+                    },
+                    since,
+                ),
+            )
+        else:
+            max_items = max(100, self.config.fetch_limit)
 
-        if users:
-            logger.info(f"Fetching Twitter (Apify) for users: {users}")
-            await result.collect("profiles", self._collect_from_payload(
-                token,
-                {
-                    "source_mode": "profiles",
-                    "profile_urls": users,
-                    "search_sort": "Latest",
-                    "max_items": max_items,
-                },
-                since,
-            ))
+            if users:
+                logger.info(f"Fetching Twitter (Apify) for users: {users}")
+                await result.collect("profiles", self._collect_from_payload(
+                    token,
+                    {
+                        "source_mode": "profiles",
+                        "profile_urls": users,
+                        "search_sort": "Latest",
+                        "max_items": max_items,
+                    },
+                    since,
+                ))
 
-        for keyword in keywords:
-            logger.info(f"Fetching Twitter (Apify) search for keyword: {keyword}")
-            await result.collect(f"search:{keyword}", self._collect_from_payload(
-                token,
-                {
-                    "source_mode": "search",
-                    "search_query": keyword,
-                    "search_sort": "Latest",
-                    "max_items": max_items,
-                },
-                since,
-            ))
+            for keyword in keywords:
+                logger.info(f"Fetching Twitter (Apify) search for keyword: {keyword}")
+                await result.collect(f"search:{keyword}", self._collect_from_payload(
+                    token,
+                    {
+                        "source_mode": "search",
+                        "search_query": keyword,
+                        "search_sort": "Latest",
+                        "max_items": max_items,
+                    },
+                    since,
+                ))
 
         result.items = list({item.id: item for item in result.items}.values())
         logger.info("Fetched %d tweets via Apify.", len(result.items))
@@ -178,13 +200,20 @@ class TwitterScraper(BaseScraper):
         if max_replies == 0:
             return []
 
-        max_items = max(100, max_replies * 5)
-        payload = {
-            "source_mode": "search",
-            "search_query": f"conversation_id:{conversation_id}",
-            "search_sort": "Latest",
-            "max_items": max_items,
-        }
+        if self._is_kaitoeasyapi():
+            payload = {
+                "searchTerms": [f"conversation_id:{conversation_id}"],
+                "maxItems": max(20, max_replies * 5),
+                "queryType": "Latest",
+            }
+        else:
+            max_items = max(100, max_replies * 5)
+            payload = {
+                "source_mode": "search",
+                "search_query": f"conversation_id:{conversation_id}",
+                "search_sort": "Latest",
+                "max_items": max_items,
+            }
 
         run_id, dataset_id = await self._start_run_with_payload(token, payload)
         if not run_id or not dataset_id:
@@ -197,7 +226,7 @@ class TwitterScraper(BaseScraper):
         return self._extract_reply_lines(item, rows, max_replies)
 
     def _extract_reply_lines(self, item: ContentItem, rows: list, max_replies: int) -> List[str]:
-        """Convert scweet rows into compact reply lines."""
+        """Convert Apify tweet rows into compact reply lines."""
         min_likes = max(self.config.reply_min_likes, 0)
         tweet_id = str(item.metadata.get("tweet_id") or "")
         own_author = (item.metadata.get("screen_name") or item.author or "").lstrip("@")
@@ -213,10 +242,11 @@ class TwitterScraper(BaseScraper):
             if tweet_id and row_id == tweet_id:
                 continue
 
-            user = row.get("user") or {}
+            user = row.get("user") or row.get("author") or {}
             handle = (
                 user.get("handle")
                 or row.get("handle")
+                or user.get("userName")
                 or user.get("username")
                 or "unknown"
             )
@@ -227,8 +257,8 @@ class TwitterScraper(BaseScraper):
             if not text:
                 continue
 
-            likes = int(row.get("favorite_count") or 0)
-            replies = int(row.get("reply_count") or 0)
+            likes = int(row.get("favorite_count") if row.get("favorite_count") is not None else (row.get("likeCount") or 0))
+            replies = int(row.get("reply_count") if row.get("reply_count") is not None else (row.get("replyCount") or 0))
             if likes < min_likes:
                 continue
 
@@ -263,7 +293,7 @@ class TwitterScraper(BaseScraper):
 
     def _parse_item(self, item: dict, since: datetime) -> Optional[ContentItem]:
         try:
-            created_at_str = item.get("created_at")
+            created_at_str = item.get("created_at") or item.get("createdAt")
             if not created_at_str:
                 return None
 
@@ -293,13 +323,15 @@ class TwitterScraper(BaseScraper):
             )
             conversation_id = str(
                 item.get("conversation_id")
+                or item.get("conversationId")
                 or item.get("tweet", {}).get("conversation_id")
                 or numeric_id
             )
 
-            user = item.get("user") or {}
+            user = item.get("user") or item.get("author") or {}
             screen_name = (
                 user.get("screen_name")
+                or user.get("userName")
                 or user.get("username")
                 or user.get("handle")
                 or item.get("handle")
@@ -313,7 +345,7 @@ class TwitterScraper(BaseScraper):
                 return None
             text = unescape(text)
 
-            url = item.get("url")
+            url = item.get("url") or item.get("twitterUrl")
             if not url:
                 permalink = item.get("permalink")
                 if permalink and screen_name != "unknown":
@@ -338,13 +370,13 @@ class TwitterScraper(BaseScraper):
                     "tweet_id": numeric_id,
                     "screen_name": screen_name,
                     "conversation_id": conversation_id,
-                    "favorite_count": item.get("favorite_count", 0),
-                    "retweet_count": item.get("retweet_count", 0),
-                    "reply_count": item.get("reply_count", 0),
-                    "view_count": item.get("view_count"),
-                    "is_reply": item.get("is_reply", False),
-                    "in_reply_to_status_id": item.get("in_reply_to_status_id"),
-                    "in_reply_to_screen_name": item.get("in_reply_to_screen_name"),
+                    "favorite_count": item.get("favorite_count") if item.get("favorite_count") is not None else item.get("likeCount", 0),
+                    "retweet_count": item.get("retweet_count") if item.get("retweet_count") is not None else item.get("retweetCount", 0),
+                    "reply_count": item.get("reply_count") if item.get("reply_count") is not None else item.get("replyCount", 0),
+                    "view_count": item.get("view_count") if item.get("view_count") is not None else item.get("viewCount"),
+                    "is_reply": item.get("is_reply") if item.get("is_reply") is not None else item.get("isReply", False),
+                    "in_reply_to_status_id": item.get("in_reply_to_status_id") or item.get("inReplyToId"),
+                    "in_reply_to_screen_name": item.get("in_reply_to_screen_name") or item.get("inReplyToUsername"),
                     "category": self.config.category,
                 },
             )

@@ -188,6 +188,20 @@
           "profile": "tech-news"
         }
       ]
+    },
+    "twitter": {
+      "enabled": true,
+      "mode": "apify",
+      "actor_id": "kaitoeasyapi~twitter-x-data-tweet-scraper-pay-per-result-cheapest",
+      "apify_token_env": "APIFY_TOKEN",
+      "users": [
+        "aleabitoreddit",
+        "Evelynkhhmi"
+      ],
+      "keywords": [],
+      "fetch_limit": 20,
+      "category": "us-stocks-x",
+      "profile": "finance-news"
     }
   },
   "collection": {
